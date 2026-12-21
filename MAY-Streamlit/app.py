@@ -5,7 +5,6 @@ import hmac
 import re
 from pathlib import Path
 import time
-import os
 import tempfile
 from collections import defaultdict
 
@@ -123,16 +122,24 @@ if password.strip() in ("0", "0000", "choose-your-password"):
     password = ""
 
 
+# This public password only unlocks the portfolio files and temporary uploads.
+PUBLIC_PASSWORD = "MAY-Explore26"
+
+
 def login():
     typed = st.session_state.pop("admin_input", "")
+    st.session_state.public_login = typed == PUBLIC_PASSWORD
     st.session_state.admin_ok = bool(
-        password and hmac.compare_digest(typed.encode(), password.encode())
+        not st.session_state.public_login
+        and password
+        and hmac.compare_digest(typed.encode(), password.encode())
     )
 
 
 state = st.session_state
 for key, value in dict(
     admin_ok=False,
+    public_login=False,
     asked=0,
     uploaded=0,
     private_files={},
@@ -143,7 +150,7 @@ for key, value in dict(
     state.setdefault(key, value)
 
 owner = bool(password and state.admin_ok)
-admin = owner
+admin = owner or state.public_login
 limit = 10
 file_limit = int(config.get("MAX_UPLOADS", 2))
 mb = int(config.get("MAX_FILE_MB", 5))
@@ -154,6 +161,7 @@ types = ["pdf", "docx", "txt", "md", "xml"]
 
 def logout():
     state.admin_ok = False
+    state.public_login = False
 
     state.update(base=None, chat_history=[], signature=None)
 
@@ -207,24 +215,12 @@ def add_uploads(files):
     state.private_files.update(staged)
     state.uploaded += len(files)
     state.chat_history = []
-    state.notice = (
-        "Upload ready. Choose it in the document filter or search all documents."
-    )
+    state.notice = "Upload ready."
     st.rerun()
 
 
-st.html(
-    """<style>
-[data-testid="stAppViewContainer"]{background:#050608}
-[data-testid="stSidebar"]{border-right:1px solid #252c38}
-[data-testid="stMetricValue"]{color:#65e6d7;font-size:1.45rem}
-[data-testid="stChatMessage"]{border:1px solid #222938;border-radius:16px;padding:1rem}
-[data-testid="stMain"] .stButton button{border-color:#293440;background:#10151d;justify-content:flex-start}
-[data-testid="stMain"] .stButton button:hover{border-color:#32d5c5;color:#85fff0}
-.mayhead b{font-size:2.4rem;letter-spacing:.13em;color:#75f3e0}
-.mayhead div{font-size:1.1rem;color:#e1e6ff}
-</style><div class="mayhead"><b>MAY</b><div>Enterprise Knowledge Assistant</div></div>"""
-)
+st.title(":primary[MAY :material/smart_toy:]")
+st.write("Enterprise Knowledge Assistant")
 if api_key:
     st.caption(
         "Ollama Cloud receives questions and selected passages. Use public documents only."
@@ -252,12 +248,7 @@ with st.sidebar:
         with st.container(border=True):
             st.markdown("**:material/admin_panel_settings: Admin login**")
             if admin:
-                st.caption("All departments")
                 st.button("Sign out", on_click=change_role, icon=":material/logout:")
-            elif not password:
-                st.warning(
-                    "Set a new ADMIN_PASSWORD in Streamlit Secrets, then restart MAY."
-                )
             else:
                 with st.form("login", clear_on_submit=True, border=False):
                     st.text_input(
@@ -267,44 +258,34 @@ with st.sidebar:
                         placeholder="Admin password",
                         label_visibility="collapsed",
                     )
+                    st.markdown(f"Public password: **{PUBLIC_PASSWORD}**")
                     if st.form_submit_button(
                         "Sign in", on_click=login, width="stretch", type="primary"
                     ):
                         st.error("Incorrect password. Try again.")
     with st.expander("Advanced settings", icon=":material/tune:"):
         top_k = st.slider("Number of relevant chunks", 2, 10, 6)
-        st.caption("Ollama Cloud" if api_key else "Local Ollama")
+        st.caption(("Ollama Cloud" if api_key else "Local Ollama"))
         repo = get_knowledge_base_documents(APP_DIR / "demo")
         digest = fingerprint(repo)
         original_samples = (
             digest == "ae47a633e19f91a9452e8336aca4682d6639a3669672a28fe8ff64c5ffbddcdf"
         )
 
-        if st.button("Rescan documents", icon=":material/refresh:"):
-            state.base = None
-            state.chat_history = []
-    if role == "Admin" and not admin:
-        with st.container():
-            st.caption("Other roles can ask questions without signing in.")
 if role == "Admin" and not admin:
-    st.info(
-        "Choose a department to ask questions without signing in. Admins can sign in to access all departments and upload files.",
-        icon=":material/login:",
-    )
+    st.markdown("Sign in to upload files, or select a department to ask questions.")
+    st.caption("Supported formats: PDF, DOCX, TXT, MD, XML")
     st.stop()
 with st.sidebar:
     # The bundled copy wins if an old local file has the same name.
 
-    local = (
-        []
-        if api_key and not config.get("INCLUDE_LOCAL", False)
-        else get_knowledge_base_documents()
-    )
-
-    if not owner:
-        local = []
-    elif not api_key:
-        local += get_knowledge_base_documents(APP_DIR.parent / "extra" / "documents")
+    local = []
+    if owner and (not api_key or config.get("INCLUDE_LOCAL", False)):
+        local = get_knowledge_base_documents()
+        if not api_key:
+            local += get_knowledge_base_documents(
+                APP_DIR.parent / "extra" / "documents"
+            )
 
     def source(pair):
         return source_for(pair[0])
@@ -315,16 +296,17 @@ with st.sidebar:
     signature = (
         role,
         admin,
-        fingerprint(authorized_documents),
+        fingerprint(authorized_documents) if local or not admin else digest,
         bool(api_key),
         options["model"],
     )
+    st.caption("Supported formats: PDF, DOCX, TXT, MD, XML")
     if signature != state.signature:
         state.update(signature=signature, base=None, chat_history=[])
     if admin:
         st.markdown("**:material/upload_file: Upload a file**")
         available = file_limit - state.uploaded
-        st.caption(f"Session only · {mb} MB per file" + f" · {available} uploads left")
+        st.caption(f"Session uploads left: {available} · File limit: {mb} MB")
         if available > 0:
             with st.form("upload", clear_on_submit=True):
                 files = st.file_uploader(
@@ -333,6 +315,7 @@ with st.sidebar:
                     accept_multiple_files=True,
                     max_upload_size=mb,
                 )
+                
                 if st.form_submit_button(
                     "Process documents", icon=":material/cloud_upload:"
                 ):
@@ -346,7 +329,6 @@ with st.sidebar:
                     state.private_files.pop(name)["cleanup"]()
                     state.chat_history = []
                     st.rerun()
-            st.caption("Removing a file also clears chat. Upload limits still apply.")
     base_names = [source(d) for d in authorized_documents]
     all_document_names = base_names + ["My uploads/" + n for n in state.private_files]
     selected_document = st.selectbox(
@@ -360,16 +342,15 @@ with st.sidebar:
         with st.expander(dept.replace("_", " "), expanded=not (admin)):
             for item in items:
                 st.text(item[1])
-                st.caption("Repository" if item in repo else "Local library")
     if not groups:
         st.caption("No files here yet. Switch departments or sign in as Admin.")
 if state.get("notice"):
-    st.success(state.pop("notice"))
+    st.markdown(state.pop("notice"))
 st.caption(
-    f":material/folder_open: {len(all_document_names)} documents   ·   :material/chat_bubble_outline: {limit-state.asked} of 10 questions left"
+    f":material/folder_open: Documents: {len(all_document_names)}   ·   :material/chat_bubble_outline: Questions left: {limit-state.asked}/10"
 )
 if not all_document_names:
-    st.info(
+    st.warning(
         "Choose another department or add a file in the sidebar and click Process documents."
     )
     st.chat_input("Add a document to start", disabled=True)
@@ -403,7 +384,7 @@ if state.base and state.base["skipped"]:
     st.text("\n".join(skipped))
     all_document_names = [n for n in all_document_names if n not in skipped]
     if selected_document in skipped:
-        st.info("Choose a readable document or All documents.")
+        st.warning("Choose a readable document or All documents.")
         st.stop()
 parts = ([state.base] if state.base else []) + list(state.private_files.values())
 rag = parts[0]
@@ -412,7 +393,7 @@ document_retrievers = {
 }
 blocked = state.asked >= limit
 if blocked:
-    st.info(
+    st.warning(
         "You've used this session’s question allowance. You can still review your answers."
     )
 # Restore earlier answers when Streamlit redraws the page.
@@ -424,29 +405,21 @@ for chat in state.chat_history:
         with st.expander(
             "Sources and retrieval details", icon=":material/query_stats:"
         ):
-            st.markdown("**:green[:material/speed: Retrieval diagnostics]**")
-            cols = st.columns(3)
-            cols[0].metric("Retrieval", f"{chat['retrieval_time']:.2f} s")
-            cols[1].metric("Chunks", chat["final_chunks"])
-            cols[2].metric("Total time", f"{chat['total_time']:.2f} s")
-            st.caption(
-                f"Query rewrite {chat['rewrite_time']:.2f}s · Generation {chat['answer_time']:.2f}s · {chat['answer_length']} characters"
+            # Retrieval already includes reranking, so show it only once.
+            st.markdown("**:primary[Retrieval diagnostics]**")
+            st.markdown(
+                f"Retrieval: **:primary[{chat['retrieval_time']:.2f} s]** · "
+                f"Generation: **:primary[{chat['answer_time']:.2f} s]** · "
+                f"Total: **:primary[{chat['total_time']:.2f} s]** · "
+                f"Chunks used: **:primary[{chat['final_chunks']}]**"
             )
-            stats = chat["stats"]
-            st.caption(
-                f"BM25 + vector search · {stats['candidates']} candidates → {chat['final_chunks']} chunks from {len(set(i['source'] for i in chat['sources']))} documents"
-            )
-            st.caption(
-                f"Reranking took {stats['rerank']:.3f} s within retrieval. Ranking scores may include recency and are not confidence percentages."
-            )
-            st.text("Search query: " + chat["query"])
-            st.markdown("**:blue[:material/description: Retrieved passages]**")
+            st.markdown("**Sources**")
+            st.caption("Higher scores indicate greater retrieval relevance")
             for item in chat["sources"]:
                 page = f" · Page {item['page']}" if item["page"] != "N/A" else ""
                 st.text(
                     f"[{item['citation_id']}] {item['source']}{page} · Chunk {item['chunk_id']} · Score {item['score']:.2f}"
                 )
-                st.text(item["excerpt"])
 question = None
 if not blocked:
     examples = {
@@ -530,7 +503,7 @@ if not blocked:
             ]
         ]
         choices.append([(n, q) for q in questions if q not in prior])
-    st.markdown("**Explore next**" if prior else "**Try a question**")
+    st.markdown("**:primary[Suggested questions]**" if prior else "**:primary[Try a question]**")
     from itertools import zip_longest
 
     suggestions = [pair for row in zip_longest(*choices) for pair in row if pair][:3]
@@ -579,7 +552,6 @@ if question and not blocked:
             rewritten_question = rewrite_query(question, llm)
             rewrite_time = time.time() - rewrite_start
 
-            stats = dict(candidates=0, rerank=0.0)
             retrieval_start = time.time()
             names = mentioned(question, all_document_names)
             if selected_document != "All documents":
@@ -593,7 +565,6 @@ if question and not blocked:
                     rewritten_question,
                     {n: document_retrievers[n] for n in names},
                     total_k=top_k,
-                    stats=stats,
                 )
             else:
                 if len(names) == 1:
@@ -604,9 +575,7 @@ if question and not blocked:
                         for part in parts
                         for doc in part["retriever"].invoke(rewritten_question)
                     ]
-                start = time.perf_counter()
                 reranked_docs = rerank_documents(question, docs, top_k=top_k)
-                stats.update(candidates=len(docs), rerank=time.perf_counter() - start)
 
                 reranked_docs = prioritize_recent_documents(reranked_docs)
 
@@ -653,7 +622,6 @@ if question and not blocked:
                         "source": doc.metadata.get("source_file", "Unknown"),
                         "page": doc.metadata.get("page", "N/A"),
                         "chunk_id": doc.metadata.get("chunk_id", "N/A"),
-                        "excerpt": " ".join(doc.page_content.split())[:300],
                         "score": doc.metadata.get("rerank_score", 0),
                     }
                 )
@@ -668,7 +636,6 @@ if question and not blocked:
                 if result
                 else "I don't know based on the uploaded documents."
             )
-            answer_length = len(answer_text)
             total_time = time.time() - rewrite_start
 
     except Exception as exc:
@@ -682,13 +649,9 @@ if question and not blocked:
             "question": question,
             "answer": answer_text,
             "sources": sources,
-            "stats": stats,
-            "query": rewritten_question,
             "retrieval_time": retrieval_time,
-            "rewrite_time": rewrite_time,
             "answer_time": answer_time,
             "total_time": total_time,
-            "answer_length": answer_length,
             "final_chunks": len(reranked_docs),
         }
     )

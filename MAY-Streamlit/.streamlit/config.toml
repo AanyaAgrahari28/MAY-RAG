@@ -2,9 +2,14 @@
 showErrorDetails = "none"
 
 [theme]
-base = "dark"
-backgroundColor = "#050608"
-secondaryBackgroundColor = "#101319"
-primaryColor = "#32D5C5"
-textColor = "#F1F5FA"
+base = "light"
+primaryColor = "#482080"
+backgroundColor = "#EDE5FF"
+secondaryBackgroundColor = "#FFFFFF"
+textColor = "#000000"
+linkColor = "#482080"
 baseRadius = "medium"
+
+[theme.sidebar]
+backgroundColor = "#EDE5FF"
+secondaryBackgroundColor = "#FFFFFF"
