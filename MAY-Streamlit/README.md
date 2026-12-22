@@ -1,30 +1,117 @@
-# MAY — Enterprise Knowledge Assistant
+# MAY — Enterprise Hybrid RAG System
 
-MAY answers questions about department documents. It combines BM25 keyword search with Nomic embeddings and ChromaDB, then uses a cross-encoder to rank passages before Ollama generates an answer.
+MAY is a document-based knowledge assistant that helps users find and understand information across organisational departments. It combines semantic and keyword search, reranks the retrieved passages, and generates answers grounded in the available documents, with source citations.
 
-## Try MAY
+Built as a final-year GenAI engineering project to demonstrate a complete retrieval-augmented generation (RAG) pipeline, from document ingestion to an interactive Streamlit application.
 
-Choose a department to start asking questions. For access to all public departments and temporary uploads, choose Admin and enter the public password `MAY-Explore26`. Anyone can use this password. Department selection demonstrates filtering only.
+## Key features
 
-Each session allows 10 questions. By default, Admin can upload two files up to 5 MB each. Clearing chat leaves the allowance unchanged. Sign out to remove temporary uploads.
+- Hybrid retrieval using BM25 and ChromaDB vector search.
+- Nomic embeddings for semantic search and Cross-Encoder reranking for relevance.
+- Query rewriting, document-specific questions and multi-document comparison.
+- Department-based document filtering and a public Admin demonstration.
+- Repository-backed knowledge base and session-isolated temporary uploads.
+- Support for PDF, DOCX, TXT, Markdown and XML.
+- Source citations, retrieval and generation timings, chunk references and relevance scores.
+- GPT-OSS 20B via Groq, with optional Gemini fallback and local Ollama support.
 
-Open **Sources and retrieval details** below an answer to see timings, the number of chunks used, filenames, available page numbers, chunk IDs and ranking scores. Retrieval time includes reranking. Total time also includes query rewriting.
+## Architecture
+
+```mermaid
+flowchart TD
+    A[Department documents] --> B[Text extraction and chunking]
+    B --> C[BM25 index]
+    B --> D[Nomic embeddings and ChromaDB]
+    Q[User question] --> R[Query rewriting]
+    R --> F[Department and document filtering]
+    C --> H[Hybrid retrieval]
+    D --> H
+    F --> H
+    H --> I[Cross-Encoder reranking]
+    I --> J[Grounded answer generation]
+    J --> K[Answer and source citations]
+```
+
+Document metadata scopes retrieval to the selected department and document. The retrieved passages are reranked before generation, and the prompt instructs the LLM to answer using the supplied context and acknowledge missing information. Reranking scores indicate relevance rather than calibrated confidence.
+
+## Technology stack
+
+| Component | Technology |
+| --- | --- |
+| Application | Python, Streamlit |
+| RAG framework | LangChain |
+| Retrieval | BM25, ChromaDB |
+| Embeddings | Nomic Embed Text; CPU ONNX in cloud mode |
+| Reranking | Cross-Encoder, ONNX Runtime |
+| Generation | Groq — OpenAI GPT-OSS 20B |
+| Optional inference | Google Gemini 3.1 Flash-Lite, local Ollama |
+
+## Try the application
+
+- Select a department to ask questions about its documents.
+- Select Admin and use the public demonstration password shown in the sidebar to explore all public departments or upload documents.
+- Choose a suggested question or enter your own.
+- Expand **Sources and retrieval details** to view the evidence and performance timings.
+
+The demo permits six questions per session and, by default, two temporary uploads of up to 5 MB each. Temporary uploads are isolated from other sessions; they do not become permanent knowledge base documents.
 
 ## Run locally
 
-Use Python 3.12 and open a terminal in MAY-Streamlit. Install dependencies once and start the app.
+Use Python 3.12. Clone the repository and enter the app directory.
+
+```bash
+git clone https://github.com/AanyaAgrahari28/MAY-RAG.git
+cd MAY-RAG/MAY-Streamlit
+python -m venv .venv
+```
+
+Activate the environment. On Windows PowerShell:
 
 ```powershell
+.\.venv\Scripts\Activate.ps1
+```
+
+Install the dependencies:
+
+```bash
 python -m pip install -r requirements.txt
+```
+
+Create `.streamlit/secrets.toml` inside the app directory and configure Groq:
+
+```toml
+LLM_PROVIDER = "groq"
+GROQ_API_KEY = "your-groq-api-key"
+ENABLE_GOOGLE_FALLBACK = false
+INCLUDE_LOCAL = false
+```
+
+Start MAY:
+
+```bash
 python -m streamlit run app.py
 ```
 
-For local inference, start Ollama with nomic-embed-text and the chat model configured in rag_utils.py. Set OLLAMA_MODEL in .streamlit/secrets.toml to use another installed chat model. Leave OLLAMA_API_KEY unset for local inference.
+To use Gemini as the optional fallback, set `GOOGLE_API_KEY` and enable `ENABLE_GOOGLE_FALLBACK`. For local inference, set `LLM_PROVIDER = "local"`, start Ollama, and install `nomic-embed-text` and the chat model specified by `OLLAMA_MODEL` (or the default in `rag_utils.py`). No cloud API key is needed for local mode.
 
-Keep public PDF, DOCX, TXT, MD and XML files under demo in their department folders. Run `python check_may.py` to check text extraction. Scanned PDFs may need OCR. MAY checks for changed documents on the next app rerun.
+Permanent sample documents are organised by department under `MAY-Streamlit/demo/`. Use only material that may be shared publicly. Existing compatible embeddings are reused when available; the first indexing run may take longer.
 
-## Deployment
+## Deploy on Streamlit Community Cloud
 
-Use the main branch and MAY-Streamlit/app.py as the entry point. Use the repository root .streamlit/config.toml for the deployed theme. Set OLLAMA_API_KEY in Streamlit Secrets for cloud inference. Cloud requests include questions and selected passages. Only use public material.
+Use Python 3.12 and the following repository settings:
 
-A separate private ADMIN_PASSWORD in Secrets is optional for owner access to local documents. Keep it different from the public password. Leave INCLUDE_LOCAL disabled on public deployments. Keep secrets, databases and private files out of Git.
+- Repository: `AanyaAgrahari28/MAY-RAG`
+- Branch: `main`
+- Entry point: `MAY-Streamlit/app.py`
+
+Copy the cloud configuration above into the application's Streamlit Secrets settings. The repository-root `.streamlit/config.toml` controls the deployed theme, and the application requirements are in `MAY-Streamlit/requirements.txt`.
+
+Keep API keys, private documents, virtual environments and ChromaDB data out of Git.
+
+## Limitations
+
+This is a portfolio demonstration of enterprise RAG concepts. Selectable department roles and the public Admin password demonstrate document access filtering; they are not production-grade identity management. Session limits are not global usage limits, and API quotas or cloud resource constraints may affect availability. Cloud inference sends questions and selected passages to the configured provider, so sensitive documents should not be uploaded. Scanned PDFs may require OCR before their text can be retrieved.
+
+## Author
+
+Aanya Agrahari — final-year engineering student interested in Generative AI and RAG engineering.

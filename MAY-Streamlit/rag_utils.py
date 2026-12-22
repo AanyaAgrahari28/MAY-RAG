@@ -13,6 +13,7 @@ from functools import lru_cache
 from pathlib import Path
 from threading import RLock
 
+import requests
 import numpy as np
 import onnxruntime as ort
 import chromadb
@@ -24,6 +25,7 @@ from langchain_community.document_loaders import PyPDFLoader, PyMuPDFLoader, Tex
 from langchain_community.retrievers import BM25Retriever
 from langchain_classic.retrievers import EnsembleRetriever
 from langchain_core.documents import Document
+from langchain_core.messages import AIMessage
 from langchain_core.embeddings import Embeddings
 from langchain_core.prompts import PromptTemplate
 from langchain_text_splitters import RecursiveCharacterTextSplitter
@@ -561,7 +563,103 @@ class DocumentReadError(ValueError):
     """Identify the problem file without displaying the server path."""
 
 
-def load_existing_rag(document_paths=None, *, api_key="", model="", temporary=False):
+class CloudModelError(RuntimeError):
+    # Keep API error messages safe to display.
+    def __init__(self, message, temporary=False):
+        super().__init__(message)
+        self.temporary = temporary
+
+
+def post_cloud(url, headers, payload, name):
+    # Retry once for a short server outage. Respect rate limits instead of looping.
+    for attempt in range(2):
+        try:
+            response = requests.post(url, headers=headers, json=payload, timeout=(10, 90))
+        except requests.RequestException:
+            if attempt == 0:
+                time.sleep(1)
+                continue
+            raise CloudModelError(f"Could not reach {name}. Please try later.", True) from None
+        code = response.status_code
+        if code in (502, 503, 504) and attempt == 0:
+            time.sleep(1)
+            continue
+        if code == 429:
+            raise CloudModelError(f"{name}'s request quota was reached. Please try later.", True)
+        if code in (401, 403):
+            raise CloudModelError(f"{name} denied access. Check the API key and permissions.")
+        if code != 200:
+            raise CloudModelError(f"{name} returned HTTP {code}. Please try again.", code >= 500)
+        return response
+
+
+class GoogleGemini:
+    url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-lite:generateContent"
+    last_model = "Google AI Studio · Gemini 3.1 Flash-Lite"
+
+    def __init__(self, api_key):
+        self.api_key = api_key
+
+    def invoke(self, prompt):
+        response = post_cloud(
+            self.url, {"x-goog-api-key": self.api_key},
+            {
+                "contents": [{"parts": [{"text": prompt}]}],
+                "generationConfig": {"temperature": 0.3, "maxOutputTokens": 2048},
+            }, "Google AI Studio",
+        )
+        try:
+            candidate = response.json()["candidates"][0]
+            parts = candidate["content"]["parts"]
+            text = "".join(part.get("text", "") for part in parts if not part.get("thought"))
+        except (ValueError, KeyError, IndexError, TypeError, AttributeError):
+            raise CloudModelError("Gemini returned no usable answer. Please rephrase your question.") from None
+        if not text.strip() or candidate.get("finishReason") not in (None, "STOP"):
+            raise CloudModelError("Gemini could not finish the answer. Try a shorter question.")
+        return AIMessage(content=text.strip())
+
+
+class GroqChat:
+    url = "https://api.groq.com/openai/v1/chat/completions"
+    model = "openai/gpt-oss-20b"
+
+    def __init__(self, api_key, fallback_key=""):
+        self.api_key = api_key
+        self.fallback = GoogleGemini(fallback_key) if fallback_key else None
+        self.last_model = "Groq · GPT-OSS 20B"
+
+    def invoke(self, prompt):
+        self.last_model = "Groq · GPT-OSS 20B"
+        try:
+            response = post_cloud(
+                self.url, {"Authorization": "Bearer " + self.api_key},
+                {
+                    "model": self.model,
+                    "messages": [{"role": "user", "content": prompt}],
+                    "temperature": 0.3,
+                    "reasoning_effort": "low",
+                    "max_completion_tokens": 2048,
+                }, "Groq",
+            )
+        except CloudModelError as exc:
+            if self.fallback and exc.temporary:
+                message = self.fallback.invoke(prompt)
+                self.last_model = self.fallback.last_model
+                return message
+            raise
+
+        try:
+            choice = response.json()["choices"][0]
+            text = choice["message"]["content"]
+        except (ValueError, KeyError, IndexError, TypeError):
+            raise CloudModelError("Groq returned no usable answer. Please rephrase your question.") from None
+        if not isinstance(text, str) or not text.strip() or choice.get("finish_reason") != "stop":
+            raise CloudModelError("GPT-OSS could not finish the answer. Try a shorter question.")
+        # Only return the final answer, not the separate reasoning field.
+        return AIMessage(content=text.strip())
+
+
+def load_existing_rag(document_paths=None, *, api_key="", model="", temporary=False, provider="google", fallback_key=""):
     if document_paths is None:
         document_paths = get_knowledge_base_documents()
     splitter = RecursiveCharacterTextSplitter(chunk_size=700, chunk_overlap=75)
@@ -614,19 +712,10 @@ def load_existing_rag(document_paths=None, *, api_key="", model="", temporary=Fa
     document_router = BM25Retriever.from_documents(router_docs, k=3)
     if api_key:
         embeddings = NomicCPU()
-        local_llm = ChatOllama(
-            model=model or "gemma4:31b",
-            base_url="https://ollama.com",
-            client_kwargs={
-                "headers": {"Authorization": "Bearer " + api_key},
-                "timeout": 90,
-            },
-            temperature=0.3,
-            num_predict=1024,
-        )
+        llm = GroqChat(api_key, fallback_key) if provider == "groq" else GoogleGemini(api_key)
     else:
         embeddings = OllamaEmbeddings(model="nomic-embed-text")
-        local_llm = ChatOllama(
+        llm = ChatOllama(
             model=model or "nemotron-mini:4b-instruct-q4_K_M",
             temperature=0.3,
             num_predict=512,
@@ -713,7 +802,7 @@ def load_existing_rag(document_paths=None, *, api_key="", model="", temporary=Fa
         "retriever": hybrid_retriever,
         "document_retrievers": document_retrievers,
         "document_router": document_router,
-        "llm": local_llm,
+        "llm": llm,
         "prompt": prompt,
     }
 

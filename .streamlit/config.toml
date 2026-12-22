@@ -1,0 +1,15 @@
+[client]
+showErrorDetails = "none"
+
+[theme]
+base = "light"
+primaryColor = "#482080"
+backgroundColor = "#EDE5FF"
+secondaryBackgroundColor = "#FFFFFF"
+textColor = "#000000"
+linkColor = "#482080"
+baseRadius = "medium"
+
+[theme.sidebar]
+backgroundColor = "#EDE5FF"
+secondaryBackgroundColor = "#FFFFFF"

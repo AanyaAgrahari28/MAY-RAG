@@ -11,6 +11,7 @@ from collections import defaultdict
 from rag_utils import (
     APP_DIR,
     DocumentReadError,
+    CloudModelError,
     load_document,
     rerank_documents,
     balanced_multi_document_retrieval,
@@ -105,7 +106,22 @@ try:
     config = st.secrets.to_dict()
 except FileNotFoundError:
     config = {}
-api_key = config.get("OLLAMA_API_KEY", "").strip()
+groq_key = config.get("GROQ_API_KEY", "").strip()
+google_key = config.get("GOOGLE_API_KEY", "").strip()
+provider = config.get("LLM_PROVIDER", "groq" if groq_key else "google" if google_key else "local").lower().strip()
+if provider not in ("groq", "google", "local"):
+    st.error("LLM_PROVIDER must be groq, google or local.")
+    st.stop()
+api_key = {"groq": groq_key, "google": google_key, "local": ""}[provider]
+if provider != "local" and not api_key:
+    st.error("Add the API key for your selected provider in Streamlit Secrets.")
+    st.stop()
+fallback_key = google_key if provider == "groq" and config.get("ENABLE_GOOGLE_FALLBACK", False) else ""
+model_label = {
+    "groq": "Groq · GPT-OSS 20B",
+    "google": "Google AI Studio · Gemini 3.1 Flash-Lite",
+    "local": "Local Ollama",
+}[provider]
 password = str(config.get("ADMIN_PASSWORD", ""))
 
 ROLE_DEPARTMENTS = {
@@ -151,11 +167,16 @@ for key, value in dict(
 
 owner = bool(password and state.admin_ok)
 admin = owner or state.public_login
-limit = 10
+limit = 5
 file_limit = int(config.get("MAX_UPLOADS", 2))
 mb = int(config.get("MAX_FILE_MB", 5))
 length = int(config.get("MAX_CHARS", 500))
-options = dict(api_key=api_key, model=config.get("OLLAMA_MODEL", ""))
+options = dict(
+    api_key=api_key,
+    model="" if api_key else config.get("OLLAMA_MODEL", ""),
+    provider=provider,
+    fallback_key=fallback_key,
+)
 types = ["pdf", "docx", "txt", "md", "xml"]
 
 
@@ -203,7 +224,7 @@ def add_uploads(files):
     except Exception as error:
         for item in staged.values():
             item["cleanup"]()
-        if isinstance(error, ConnectionError):
+        if not api_key and isinstance(error, ConnectionError):
             st.error(
                 "Open Ollama and check that nomic-embed-text is installed. Then retry."
             )
@@ -220,11 +241,8 @@ def add_uploads(files):
 
 
 st.title(":primary[MAY :material/smart_toy:]")
-st.write("Enterprise Knowledge Assistant")
-if api_key:
-    st.caption(
-        "Ollama Cloud receives questions and selected passages. Use public documents only."
-    )
+st.markdown(":primary[Enterprise Knowledge Assistant]")
+st.caption("Upload non-confidential documents only.")
 
 
 def change_role():
@@ -265,7 +283,9 @@ with st.sidebar:
                         st.error("Incorrect password. Try again.")
     with st.expander("Advanced settings", icon=":material/tune:"):
         top_k = st.slider("Number of relevant chunks", 2, 10, 6)
-        st.caption(("Ollama Cloud" if api_key else "Local Ollama"))
+        st.caption(model_label)
+        if fallback_key:
+            st.caption("Gemini fallback enabled")
         repo = get_knowledge_base_documents(APP_DIR / "demo")
         digest = fingerprint(repo)
         original_samples = (
@@ -297,7 +317,8 @@ with st.sidebar:
         role,
         admin,
         fingerprint(authorized_documents) if local or not admin else digest,
-        bool(api_key),
+        provider,
+        bool(fallback_key),
         options["model"],
     )
     st.caption("Supported formats: PDF, DOCX, TXT, MD, XML")
@@ -347,7 +368,7 @@ with st.sidebar:
 if state.get("notice"):
     st.markdown(state.pop("notice"))
 st.caption(
-    f":material/folder_open: Documents: {len(all_document_names)}   ·   :material/chat_bubble_outline: Questions left: {limit-state.asked}/10"
+    f":material/folder_open: Documents: {len(all_document_names)}   ·   :material/chat_bubble_outline: Questions left: {limit-state.asked}/{limit}"
 )
 if not all_document_names:
     st.warning(
@@ -366,13 +387,13 @@ if (
             state.base = load_existing_rag(authorized_documents, **options)
         except DocumentReadError as exc:
             st.error(
-                "This file has no readable text or could not be opened. Check the file or use OCR, then rescan."
+                "This file has no readable text or could not be opened. Check the file or use OCR, then refresh."
             )
             st.text(str(exc))
             st.stop()
         except Exception:
             st.error(
-                "Library unavailable. Check the model downloads and Ollama connection, then retry. You can also select an uploaded file."
+                "Library unavailable. Check the document files and embedding model, then retry."
             )
             if st.button("Retry"):
                 st.rerun()
@@ -413,6 +434,8 @@ for chat in state.chat_history:
                 f"Total: **:primary[{chat['total_time']:.2f} s]** · "
                 f"Chunks used: **:primary[{chat['final_chunks']}]**"
             )
+            if chat.get("model"):
+                st.caption(chat["model"])
             st.markdown("**Sources**")
             st.caption("Higher scores indicate greater retrieval relevance")
             for item in chat["sources"]:
@@ -638,9 +661,13 @@ if question and not blocked:
             )
             total_time = time.time() - rewrite_start
 
+    except CloudModelError as exc:
+        st.error(str(exc))
+        st.stop()
     except Exception as exc:
         st.error(
-            f"Query failed ({type(exc).__name__}). Check Ollama's model, API key and usage credits, or your local server."
+            f"Query failed ({type(exc).__name__}). Check the retrieval models and try again."
+            if api_key else f"Query failed ({type(exc).__name__}). Check local Ollama and the installed models."
         )
         st.stop()
 
@@ -648,6 +675,7 @@ if question and not blocked:
         {
             "question": question,
             "answer": answer_text,
+            "model": getattr(llm, "last_model", "") if result else "",
             "sources": sources,
             "retrieval_time": retrieval_time,
             "answer_time": answer_time,
